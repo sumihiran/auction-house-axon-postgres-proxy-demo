@@ -15,38 +15,30 @@ import auctionhouse.rules.Command;
 import auctionhouse.rules.Command.ChangeEmail;
 import auctionhouse.rules.Command.PlaceBid;
 import auctionhouse.rules.Decision;
-import auctionhouse.rules.DomainEvent;
 import auctionhouse.server.ServerConnection;
 import java.time.InstantSource;
-import java.util.Arrays;
-import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.function.Consumer;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 import org.axonframework.common.configuration.AxonConfiguration;
 import org.axonframework.eventsourcing.configuration.EventSourcedEntityModule;
 import org.axonframework.eventsourcing.configuration.EventSourcingConfigurer;
-import org.axonframework.eventsourcing.eventstore.EventStorageEngine;
-import org.axonframework.eventsourcing.eventstore.SourcingCondition;
 import org.axonframework.messaging.commandhandling.CommandBus;
 import org.axonframework.messaging.commandhandling.configuration.CommandHandlingModule;
 import org.axonframework.messaging.commandhandling.gateway.CommandGateway;
 import org.axonframework.messaging.commandhandling.retry.RetryingCommandBus;
-import org.axonframework.messaging.core.QualifiedName;
-import org.axonframework.messaging.core.annotation.AnnotationMessageTypeResolver;
 import org.axonframework.messaging.core.retry.AsyncRetryScheduler;
-import org.axonframework.messaging.eventhandling.conversion.EventConverter;
 import org.axonframework.messaging.eventhandling.processing.streaming.pooled.PooledStreamingEventProcessorsConfigurer;
-import org.axonframework.messaging.eventstreaming.EventCriteria;
 
 /** The application: commands and projections on one server's events. */
 public final class AuctionHouse implements AutoCloseable {
 
-    private static final Map<QualifiedName, Class<? extends DomainEvent>> EVENT_TYPES = eventTypes();
+    /**
+     * How many events a projection takes at once, if that many are waiting. With the framework's
+     * default of 1, it handles only some hundred events a second and falls behind.
+     */
+    private static final int EVENTS_TOGETHER = 100;
 
     private final Balances balances = new Balances();
     private final OpenAuctions openAuctions = new OpenAuctions();
@@ -85,18 +77,11 @@ public final class AuctionHouse implements AutoCloseable {
         commands = configuration.getComponent(CommandGateway.class);
     }
 
-    private static Map<QualifiedName, Class<? extends DomainEvent>> eventTypes() {
-        var names = new AnnotationMessageTypeResolver();
-        return Arrays.stream(DomainEvent.class.getPermittedSubclasses())
-                .map(type -> type.asSubclass(DomainEvent.class))
-                .collect(Collectors.toMap(type -> names.resolveOrThrow(type).qualifiedName(), Function.identity()));
-    }
-
     private PooledStreamingEventProcessorsConfigurer registerProjections(PooledStreamingEventProcessorsConfigurer processors) {
         return processors
                 // The events have no aggregate, so the framework handles them in order, one at a
                 // time. More than one segment would only be idle.
-                .defaults(processor -> processor.initialSegmentCount(1))
+                .defaults(processor -> processor.initialSegmentCount(1).batchSize(EVENTS_TOGETHER))
                 .defaultProcessor("open-auctions", handlers -> handlers.autodetected(config -> openAuctions))
                 .defaultProcessor("balances", handlers -> handlers.autodetected(config -> balances));
     }
@@ -122,26 +107,6 @@ public final class AuctionHouse implements AutoCloseable {
     /** How all commands ended so far. */
     public CommandRecord record() {
         return record;
-    }
-
-    /**
-     * Reads every event of the auction house, oldest first.
-     *
-     * @return how many there are, once all are read
-     */
-    public CompletableFuture<Long> readEvents(Consumer<DomainEvent> reader) {
-        var converter = configuration.getComponent(EventConverter.class);
-        return configuration.getComponent(EventStorageEngine.class)
-                .source(SourcingCondition.conditionFor(EventCriteria.havingAnyTag().andBeingOneOfTypes(EVENT_TYPES.keySet())))
-                .reduce(0L, (count, entry) -> {
-                    var type = EVENT_TYPES.get(entry.message().type().qualifiedName());
-                    if (type == null) {
-                        // The end of the events, which the framework marks with a message of its own.
-                        return count;
-                    }
-                    reader.accept(entry.message().payloadAs(type, converter));
-                    return count + 1;
-                });
     }
 
     public Balances balances() {

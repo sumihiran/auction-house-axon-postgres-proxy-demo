@@ -15,6 +15,7 @@ import auctionhouse.rules.Decision;
 import auctionhouse.rules.DomainEvent;
 import auctionhouse.rules.DomainEvent.AuctionSettled;
 import auctionhouse.rules.Refusal;
+import auctionhouse.server.EventLog;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
@@ -49,26 +50,29 @@ class AuctionNightTest {
 
     @Test
     void the_store_is_right_after_an_auction_night() {
-        try (var house = new AuctionHouse(TestServer.address(), clock); var _ = new AuctionCloser(house, clock)) {
-            long eventsBefore = join(house.readEvents(event -> {}));
+        try (var log = new EventLog(TestServer.address());
+                var house = new AuctionHouse(TestServer.address(), clock)) {
+            long eventsBefore = log.read(event -> {});
             List<UUID> bidders = IntStream.range(0, BIDDERS).mapToObj(i -> UUID.randomUUID()).toList();
-            all(bidders.stream().map(id -> house.send(new RegisterParticipant(id, id + "@example.com", OPENING_DEPOSIT))));
-            List<UUID> auctions = IntStream.range(0, AUCTIONS).mapToObj(i -> openAuction(house, bidders.get(i))).toList();
-
-            for (int round = 0; round < 25; round++) {
-                var random = new Random(round);
-                int amount = 10 * round;
-                all(bidders.stream().map(bidder -> house.send(
-                        randomCommand(bidder, auctions.get(random.nextInt(AUCTIONS)), 1 + amount + random.nextInt(20), random))));
+            List<UUID> auctions;
+            try (var _ = new AuctionCloser(house, clock)) {
+                all(bidders.stream().map(id -> house.send(new RegisterParticipant(id, id + "@example.com", OPENING_DEPOSIT))));
+                auctions = IntStream.range(0, AUCTIONS).mapToObj(i -> openAuction(house, bidders.get(i))).toList();
+                for (int round = 0; round < 25; round++) {
+                    var random = new Random(round);
+                    int amount = 10 * round;
+                    all(bidders.stream().map(bidder -> house.send(
+                            randomCommand(bidder, auctions.get(random.nextInt(AUCTIONS)), 1 + amount + random.nextInt(20), random))));
+                }
+                eventually(List.of(), () -> auctions.stream().filter(id -> house.openAuctions().find(id).isPresent()).toList());
             }
 
-            eventually(List.of(), () -> auctions.stream().filter(id -> house.openAuctions().find(id).isPresent()).toList());
             var checker = new Checker(eventsBefore);
             var events = new ArrayList<DomainEvent>();
-            long eventsAfter = join(house.readEvents(event -> {
+            long eventsAfter = log.read(event -> {
                 events.add(event);
                 checker.read(event);
-            }));
+            });
             assertEquals(List.<Problem>of(), checker.problems(house.record()));
             eventually(List.of(), () -> checker.problemsOfProjections(house.balances().all(), house.openAuctions().all()));
 

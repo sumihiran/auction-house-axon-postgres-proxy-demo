@@ -7,9 +7,9 @@ Participants deposit money, put items up for auction, and bid on them. A bid is 
 auction and its bidder's money together, and is stored only if neither has changed in the meantime.
 That takes one DCB query, with no locks and no sagas.
 
-It is being built. All commands and projections work, and a checker reads the whole store after a run
-to make sure that no money was spent twice and no event was lost. The traffic and the measurements
-come next.
+It is being built. The application works, and its performance test sends traffic and checks the
+whole store afterwards: no money was spent twice, and no event was lost. Measuring response times
+comes next.
 
 ## Build and test
 
@@ -31,6 +31,22 @@ curl -X POST --retry 10 --retry-all-errors http://localhost:9024/v1/context/init
 The proxy's web UI at <http://localhost:9024> shows the stored events. `docker compose down --volumes`
 removes everything.
 
+## Run the performance test
+
+With the proxy running on PostgreSQL and nothing stored yet:
+
+```bash
+./mvnw package -DskipTests
+java -jar target/auction-house.jar localhost:8124 500 60
+```
+
+This stores about a million events of earlier auctions, then sends 500 commands a second for 60
+seconds. It prints how the commands ended and whether the store is right. Every run needs an empty
+store, so begin again with `docker compose down --volumes`.
+
+The traffic is invented, and the same for every server. `Profile` holds the figures: 20,000
+participants, of whom a tenth make half the bids, and 1,000 auctions open at any time.
+
 ## Layout
 
 | Package | What it holds |
@@ -39,7 +55,8 @@ removes everything.
 | `commands` | Command handlers, the query behind each decision, and retries after a conflict |
 | `projections` | Open auctions with their leading bids, and everyone's balance |
 | `checker` | Check of the whole store and the projections against the rules and the commands sent |
-| `server` | Connection to the proxy |
+| `server` | Connection to the proxy, and the raw event log |
+| `traffic` | Earlier auctions, simulated bidders, and the performance test |
 
 `AuctionHouse` puts them together, and `AuctionCloser` settles auctions when their time comes. Start
 with `BiddingState`, which shows what a bid is decided on. `AuctionNightTest` runs everything at once.

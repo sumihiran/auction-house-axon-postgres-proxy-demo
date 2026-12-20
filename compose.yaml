@@ -3,6 +3,9 @@
 services:
   postgres:
     image: postgres:18.7
+    # With the defaults, a store of a million events doesn't fit the cache. Reads then wait for the
+    # disk, which can stall for seconds after so much was written.
+    command: ["postgres", "-c", "shared_buffers=2GB", "-c", "max_wal_size=8GB"]
     environment:
       POSTGRES_USER: axon
       POSTGRES_PASSWORD: axon
