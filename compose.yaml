@@ -1,0 +1,31 @@
+# The proxy on PostgreSQL, for running the application against it. Keeps its events until
+# `docker compose down --volumes`.
+services:
+  postgres:
+    image: postgres:18.7
+    environment:
+      POSTGRES_USER: axon
+      POSTGRES_PASSWORD: axon
+      POSTGRES_DB: events
+    volumes:
+      - events:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U axon -d events"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  proxy:
+    image: ghcr.io/sumihiran/axon-postgres-proxy:0.1.0-alpha.1
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: on-failure
+    environment:
+      AXON_POSTGRES_PROXY_DATABASE_URL: postgres://axon:axon@postgres:5432/events
+    ports:
+      - "127.0.0.1:8124:8124"
+      - "127.0.0.1:9024:9024"
+
+volumes:
+  events:

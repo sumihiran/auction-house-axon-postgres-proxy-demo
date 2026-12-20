@@ -1,0 +1,80 @@
+package auctionhouse.commands;
+
+import auctionhouse.rules.Auction;
+import auctionhouse.rules.Command.PlaceBid;
+import auctionhouse.rules.DomainEvent.AuctionClosedUnsold;
+import auctionhouse.rules.DomainEvent.AuctionOpened;
+import auctionhouse.rules.DomainEvent.AuctionSettled;
+import auctionhouse.rules.DomainEvent.BidPlaced;
+import auctionhouse.rules.DomainEvent.MoneyDeposited;
+import auctionhouse.rules.DomainEvent.ParticipantRegistered;
+import auctionhouse.rules.Participant;
+import auctionhouse.rules.Wallet;
+import org.axonframework.eventsourcing.annotation.EventCriteriaBuilder;
+import org.axonframework.eventsourcing.annotation.EventSourcedEntity;
+import org.axonframework.eventsourcing.annotation.EventSourcingHandler;
+import org.axonframework.eventsourcing.annotation.reflection.EntityCreator;
+import org.axonframework.eventsourcing.annotation.reflection.InjectEntityId;
+import org.axonframework.messaging.eventstreaming.EventCriteria;
+
+/**
+ * What a bid is decided on: its auction, and its bidder's money.
+ *
+ * <p>Both are read at once, and the bid is stored only if neither has changed since. The bidder's
+ * money can't be spent on two auctions, and no lock or saga is needed to make sure.
+ */
+@EventSourcedEntity
+public class BiddingState {
+
+    final Auction auction;
+    final Participant bidder;
+    final Wallet wallet;
+
+    @EntityCreator
+    public BiddingState(@InjectEntityId PlaceBid.Target target) {
+        auction = new Auction(target.auction());
+        bidder = new Participant(target.bidder());
+        wallet = new Wallet(target.bidder());
+    }
+
+    @EventCriteriaBuilder
+    public static EventCriteria criteria(PlaceBid.Target target) {
+        return EventCriteria.either(
+                Criteria.tagged("auction", target.auction(),
+                        AuctionOpened.class, BidPlaced.class, AuctionSettled.class, AuctionClosedUnsold.class),
+                Criteria.tagged("participant", target.bidder(),
+                        ParticipantRegistered.class, MoneyDeposited.class, BidPlaced.class, AuctionSettled.class));
+    }
+
+    @EventSourcingHandler
+    void on(AuctionOpened event) {
+        auction.apply(event);
+    }
+
+    @EventSourcingHandler
+    void on(BidPlaced event) {
+        auction.apply(event);
+        wallet.apply(event);
+    }
+
+    @EventSourcingHandler
+    void on(AuctionSettled event) {
+        auction.apply(event);
+        wallet.apply(event);
+    }
+
+    @EventSourcingHandler
+    void on(AuctionClosedUnsold event) {
+        auction.apply(event);
+    }
+
+    @EventSourcingHandler
+    void on(ParticipantRegistered event) {
+        bidder.apply(event);
+    }
+
+    @EventSourcingHandler
+    void on(MoneyDeposited event) {
+        wallet.apply(event);
+    }
+}

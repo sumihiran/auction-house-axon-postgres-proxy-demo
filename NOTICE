@@ -1,0 +1,7 @@
+Auction house
+
+This product includes software adapted from Axon Framework 5.0.5
+(https://github.com/AxonFramework/AxonFramework), Copyright (c) 2010-2026 Axon Framework,
+licensed under the Apache License, Version 2.0:
+
+  src/main/java/auctionhouse/server/ConflictAwareStorageEngine.java
