@@ -35,6 +35,11 @@ public class Balances {
         return Optional.ofNullable(balances.get(participant));
     }
 
+    /** Everyone's balance at this moment. */
+    public Map<UUID, Balance> all() {
+        return Map.copyOf(balances);
+    }
+
     @EventHandler
     void on(MoneyDeposited event) {
         add(event.participant(), event.amount(), 0);

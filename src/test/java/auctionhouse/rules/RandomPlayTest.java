@@ -1,9 +1,9 @@
 package auctionhouse.rules;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import auctionhouse.checker.Checker;
+import auctionhouse.checker.CommandRecord;
 import auctionhouse.commands.BiddingState;
 import auctionhouse.commands.EmailState;
 import auctionhouse.commands.EmailChangeState;
@@ -24,6 +24,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -41,7 +42,7 @@ import org.axonframework.messaging.eventstreaming.Tag;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-/** Plays random commands on one growing log, and keeps books of its own to check the events against. */
+/** Plays random commands on one growing log, and has the checker look for mistakes of the rules. */
 class RandomPlayTest {
 
     private static final MessageTypeResolver TYPES = new AnnotationMessageTypeResolver();
@@ -49,7 +50,9 @@ class RandomPlayTest {
 
     private final List<DomainEvent> log = new ArrayList<>();
     private final Map<DomainEvent, Selectable> selectable = new IdentityHashMap<>();
-    private final Books books = new Books();
+    private final Known known = new Known();
+    private final Checker checker = new Checker(0);
+    private final CommandRecord record = new CommandRecord();
     private final Set<Refusal> refusals = EnumSet.noneOf(Refusal.class);
     private final Set<Class<?>> recorded = new HashSet<>();
     private long lastId;
@@ -66,25 +69,28 @@ class RandomPlayTest {
             Decision decision = Rules.decide(command, reads(command), now);
 
             assertEquals(Rules.decide(command, log, now), decision, () -> "the events read are not enough for " + command);
+            record.ended(command, decision, null);
             switch (decision) {
                 case Refused(Refusal reason) -> refusals.add(reason);
                 case Accepted(List<DomainEvent> events) -> events.forEach(event -> {
                     log.add(event);
                     selectable.put(event, Selectable.of(event));
                     recorded.add(event.getClass());
-                    books.record(event);
+                    known.add(event);
+                    checker.read(event);
                 });
             }
         }
+        assertEquals(List.of(), checker.problems(record));
         assertEquals(EnumSet.allOf(Refusal.class), refusals, "the play reaches every refusal");
         assertEquals(Set.of(DomainEvent.class.getPermittedSubclasses()), recorded, "the play reaches every event");
     }
 
     /** Few participants and items, so that commands often meet. New things get an identifier nobody used. */
     private Command randomCommand(Random random, Instant now) {
-        UUID participant = any(books.money.keySet(), random);
-        UUID item = any(books.owners.keySet(), random);
-        UUID auction = any(books.recentAuctions, random);
+        UUID participant = any(known.participants, random);
+        UUID item = any(known.owners.keySet(), random);
+        UUID auction = any(known.recentAuctions, random);
         String email = random.nextInt(30) + "@example.com";
         int kind = random.nextInt(100);
         if (kind < 3) {
@@ -96,22 +102,21 @@ class RandomPlayTest {
         } else if (kind < 13) {
             return new RegisterItem(newId(), participant, "item");
         } else if (kind < 30) {
-            UUID seller = random.nextInt(4) == 0 ? participant : books.owners.getOrDefault(item, participant);
+            UUID seller = random.nextInt(4) == 0 ? participant : known.owners.getOrDefault(item, participant);
             return new OpenAuction(newId(), item, seller, 1 + random.nextInt(50), now.plusSeconds(random.nextInt(60)));
         } else if (kind < 80) {
-            BidPlaced leading = books.leading.get(auction);
-            long toBeat = leading == null ? 20 : leading.amount();
+            long toBeat = known.leadingBids.getOrDefault(auction, 20L);
             return new PlaceBid(auction, participant, Math.max(1, toBeat - 5 + random.nextInt(100)));
         }
         return new SettleAuction(auction);
     }
 
     /** One of those known, or now and then an identifier nobody knows. */
-    private UUID any(Collection<UUID> known, Random random) {
-        if (known.isEmpty() || random.nextInt(30) == 0) {
+    private UUID any(Collection<UUID> candidates, Random random) {
+        if (candidates.isEmpty() || random.nextInt(30) == 0) {
             return newId();
         }
-        return known.stream().skip(random.nextInt(known.size())).findFirst().orElseThrow();
+        return candidates.stream().skip(random.nextInt(candidates.size())).findFirst().orElseThrow();
     }
 
     private UUID newId() {
@@ -144,76 +149,27 @@ class RandomPlayTest {
         }
     }
 
-    /** Books kept the plain way, over everything at once, without using the rules' own models. */
-    private static final class Books {
-        private final Map<UUID, Long> money = new LinkedHashMap<>();
-        private final Map<String, UUID> holders = new HashMap<>();
+    /** What commands can be about. */
+    private static final class Known {
+        private final Set<UUID> participants = new LinkedHashSet<>();
         private final Map<UUID, UUID> owners = new LinkedHashMap<>();
-        private final Map<UUID, AuctionOpened> open = new HashMap<>();
-        private final Map<UUID, BidPlaced> leading = new HashMap<>();
+        private final Map<UUID, Long> leadingBids = new HashMap<>();
         private final Deque<UUID> recentAuctions = new ArrayDeque<>();
-        private long deposited;
 
-        void record(DomainEvent event) {
+        void add(DomainEvent event) {
             switch (event) {
-                case ParticipantRegistered e -> {
-                    assertNull(holders.put(e.email(), e.participant()), "an address has one holder");
-                    money.put(e.participant(), 0L);
-                }
-                case EmailChanged e -> {
-                    assertEquals(e.participant(), holders.remove(e.oldEmail()), "the old address was theirs");
-                    assertNull(holders.put(e.newEmail(), e.participant()), "an address has one holder");
-                }
-                case MoneyDeposited e -> {
-                    pay(e.participant(), e.amount());
-                    deposited += e.amount();
-                }
-                case ItemRegistered e -> {
-                    assertTrue(money.containsKey(e.owner()), "the owner is registered");
-                    owners.put(e.item(), e.owner());
-                }
+                case ParticipantRegistered e -> participants.add(e.participant());
+                case ItemRegistered e -> owners.put(e.item(), e.owner());
                 case AuctionOpened e -> {
-                    assertEquals(owners.get(e.item()), e.seller(), "the seller owns the item");
-                    assertTrue(open.values().stream().noneMatch(other -> other.item().equals(e.item())),
-                            "an item is in one open auction at most");
-                    open.put(e.auction(), e);
                     recentAuctions.add(e.auction());
                     if (recentAuctions.size() > 10) {
                         recentAuctions.remove();
                     }
                 }
-                case BidPlaced e -> {
-                    AuctionOpened auction = open.get(e.auction());
-                    BidPlaced before = leading.put(e.auction(), e);
-                    assertTrue(e.amount() >= auction.minimumPrice() && (before == null || e.amount() > before.amount()),
-                            "a bid is the highest");
-                    assertEquals(before == null ? null : before.bidder(), e.previousBidder(), "the bid names who it overtakes");
-                    assertTrue(!e.bidder().equals(auction.seller()), "sellers don't bid on their own item");
-                }
-                case AuctionSettled e -> {
-                    AuctionOpened auction = open.remove(e.auction());
-                    BidPlaced winning = leading.remove(e.auction());
-                    assertEquals(new AuctionSettled(auction.auction(), auction.item(), auction.seller(),
-                            winning.bidder(), winning.amount()), e, "the highest bid wins");
-                    pay(e.winner(), -e.price());
-                    pay(e.seller(), e.price());
-                    owners.put(e.item(), e.winner());
-                }
-                case AuctionClosedUnsold e -> {
-                    assertEquals(e.item(), open.remove(e.auction()).item(), "the auction was open");
-                    assertNull(leading.get(e.auction()), "nobody had bid");
-                }
+                case BidPlaced e -> leadingBids.put(e.auction(), e.amount());
+                case AuctionSettled e -> owners.put(e.item(), e.winner());
+                default -> {}
             }
-            money.forEach((participant, amount) -> assertTrue(amount >= reservedBy(participant), "money is spent once"));
-            assertEquals(deposited, money.values().stream().mapToLong(Long::longValue).sum(), "no money appears or vanishes");
-        }
-
-        private void pay(UUID participant, long amount) {
-            money.merge(participant, amount, Long::sum);
-        }
-
-        private long reservedBy(UUID participant) {
-            return leading.values().stream().filter(bid -> bid.bidder().equals(participant)).mapToLong(BidPlaced::amount).sum();
         }
     }
 }

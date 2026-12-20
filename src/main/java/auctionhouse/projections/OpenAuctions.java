@@ -29,6 +29,11 @@ public class OpenAuctions {
         return Optional.ofNullable(auctions.get(auction));
     }
 
+    /** All open auctions at this moment. */
+    public Map<UUID, OpenAuction> all() {
+        return Map.copyOf(auctions);
+    }
+
     /** The auctions that are over at a time, and still have to be closed. */
     public Stream<OpenAuction> overBy(Instant time) {
         return auctions.values().stream().filter(auction -> !time.isBefore(auction.closesAt()));
