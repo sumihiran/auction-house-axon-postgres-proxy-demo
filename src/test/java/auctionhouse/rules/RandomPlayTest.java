@@ -6,8 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import auctionhouse.commands.BiddingState;
 import auctionhouse.commands.EmailState;
+import auctionhouse.commands.EmailChangeState;
 import auctionhouse.commands.ItemState;
-import auctionhouse.commands.OwnerState;
+import auctionhouse.commands.ParticipantState;
+import auctionhouse.commands.SettlementState;
 import auctionhouse.rules.Command.*;
 import auctionhouse.rules.Decision.Accepted;
 import auctionhouse.rules.Decision.Refused;
@@ -116,18 +118,16 @@ class RandomPlayTest {
         return new UUID(0, ++lastId);
     }
 
-    /** The events a command reads: by its query, or as the design lists them if it has none yet. */
+    /** The events a command reads. */
     private List<DomainEvent> reads(Command command) {
         Predicate<DomainEvent> isRead = switch (command) {
             case RegisterParticipant c -> matching(EmailState.criteria(c.email()));
-            case RegisterItem c -> matching(OwnerState.criteria(c.owner()));
+            case RegisterItem c -> matching(ParticipantState.criteria(c.owner()));
             case OpenAuction c -> matching(ItemState.criteria(c.item()));
             case PlaceBid c -> matching(BiddingState.criteria(c.target()));
-            case ChangeEmail c -> event -> (isAbout(event, c.newEmail()) || isAbout(event, c.participant()))
-                    && isAny(event, ParticipantRegistered.class, EmailChanged.class);
-            case DepositMoney c -> event -> isAbout(event, c.participant()) && isAny(event, ParticipantRegistered.class);
-            case SettleAuction c -> event -> isAbout(event, c.auction())
-                    && isAny(event, AuctionOpened.class, BidPlaced.class, AuctionSettled.class, AuctionClosedUnsold.class);
+            case ChangeEmail c -> matching(EmailChangeState.criteria(c.target()));
+            case DepositMoney c -> matching(ParticipantState.criteria(c.participant()));
+            case SettleAuction c -> matching(SettlementState.criteria(c.auction()));
         };
         return log.stream().filter(isRead).toList();
     }
@@ -142,25 +142,6 @@ class RandomPlayTest {
             var type = TYPES.resolveOrThrow(event);
             return new Selectable(type.qualifiedName(), TAGS.resolve(new GenericEventMessage(type, event)));
         }
-    }
-
-    /** Whether an event carries a tag with this value, as the design lists them. */
-    private static boolean isAbout(DomainEvent event, Object value) {
-        return switch (event) {
-            case ParticipantRegistered e -> value.equals(e.participant()) || value.equals(e.email());
-            case EmailChanged e -> value.equals(e.participant()) || value.equals(e.oldEmail()) || value.equals(e.newEmail());
-            case MoneyDeposited e -> value.equals(e.participant());
-            case ItemRegistered e -> value.equals(e.item());
-            case AuctionOpened e -> value.equals(e.auction()) || value.equals(e.item());
-            case BidPlaced e -> value.equals(e.auction()) || value.equals(e.bidder()) || value.equals(e.previousBidder());
-            case AuctionSettled e -> value.equals(e.auction()) || value.equals(e.item())
-                    || value.equals(e.seller()) || value.equals(e.winner());
-            case AuctionClosedUnsold e -> value.equals(e.auction()) || value.equals(e.item());
-        };
-    }
-
-    private static boolean isAny(DomainEvent event, Class<?>... types) {
-        return List.of(types).contains(event.getClass());
     }
 
     /** Books kept the plain way, over everything at once, without using the rules' own models. */

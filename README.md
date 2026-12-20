@@ -7,9 +7,8 @@ Participants deposit money, put items up for auction, and bid on them. A bid is 
 auction and its bidder's money together, and is stored only if neither has changed in the meantime.
 That takes one DCB query, with no locks and no sagas.
 
-It is being built. Participants and items can be registered, auctions opened, and bids placed.
-Closing auctions, depositing more money, and changing an email address have rules, but can't be sent
-as commands yet.
+It is being built. All commands and projections work. The traffic, the checker that proves no money
+was lost or spent twice, and the measurements come next.
 
 ## Build and test
 
@@ -36,11 +35,12 @@ removes everything.
 | Package | What it holds |
 | --- | --- |
 | `rules` | Commands, events, and the decisions, in plain Java except for the framework's annotations on commands and events |
-| `commands` | Command handlers, and the query behind each decision |
-| `projections` | Open auctions and their leading bids |
+| `commands` | Command handlers, the query behind each decision, and retries after a conflict |
+| `projections` | Open auctions with their leading bids, and everyone's balance |
 | `server` | Connection to the proxy |
 
-Start with `BiddingState`, which shows what a bid is decided on.
+`AuctionHouse` puts them together, and `AuctionCloser` settles auctions when their time comes. Start
+with `BiddingState`, which shows what a bid is decided on.
 
 ## Axon libraries
 

@@ -20,9 +20,18 @@ public sealed interface Command {
         }
     }
 
-    record ChangeEmail(UUID participant, String newEmail) implements Command {}
+    record ChangeEmail(UUID participant, String newEmail) implements Command {
 
-    record DepositMoney(UUID participant, long amount) implements Command {
+        /** A change is decided on who holds the new address, and on the participant. */
+        public record Target(UUID participant, String newEmail) {}
+
+        @TargetEntityId
+        public Target target() {
+            return new Target(participant, newEmail);
+        }
+    }
+
+    record DepositMoney(@TargetEntityId UUID participant, long amount) implements Command {
         public DepositMoney {
             requirePositive(amount);
         }
@@ -52,7 +61,7 @@ public sealed interface Command {
         }
     }
 
-    record SettleAuction(UUID auction) implements Command {}
+    record SettleAuction(@TargetEntityId UUID auction) implements Command {}
 
     private static void requirePositive(long amount) {
         if (amount <= 0) {

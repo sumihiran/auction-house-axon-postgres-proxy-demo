@@ -1,9 +1,12 @@
 package auctionhouse.commands;
 
+import auctionhouse.rules.Command.ChangeEmail;
+import auctionhouse.rules.Command.DepositMoney;
 import auctionhouse.rules.Command.OpenAuction;
 import auctionhouse.rules.Command.PlaceBid;
 import auctionhouse.rules.Command.RegisterItem;
 import auctionhouse.rules.Command.RegisterParticipant;
+import auctionhouse.rules.Command.SettleAuction;
 import auctionhouse.rules.Decision;
 import auctionhouse.rules.Decision.Accepted;
 import auctionhouse.rules.Rules;
@@ -30,13 +33,28 @@ public class CommandHandlers {
     }
 
     @CommandHandler
-    Decision handle(RegisterItem command, @InjectEntity OwnerState state, EventAppender events) {
-        return store(Rules.decide(command, state.owner), events);
+    Decision handle(RegisterItem command, @InjectEntity ParticipantState state, EventAppender events) {
+        return store(Rules.decide(command, state.participant), events);
     }
 
     @CommandHandler
     Decision handle(OpenAuction command, @InjectEntity ItemState state, EventAppender events) {
         return store(Rules.decide(command, state.item), events);
+    }
+
+    @CommandHandler
+    Decision handle(ChangeEmail command, @InjectEntity EmailChangeState state, EventAppender events) {
+        return store(Rules.decide(command, state.participant, state.newEmail), events);
+    }
+
+    @CommandHandler
+    Decision handle(DepositMoney command, @InjectEntity ParticipantState state, EventAppender events) {
+        return store(Rules.decide(command, state.participant), events);
+    }
+
+    @CommandHandler
+    Decision handle(SettleAuction command, @InjectEntity SettlementState state, EventAppender events) {
+        return store(Rules.decide(command, state.auction, clock.instant()), events);
     }
 
     @CommandHandler

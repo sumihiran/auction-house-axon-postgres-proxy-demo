@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Stream;
 import org.axonframework.messaging.eventhandling.annotation.EventHandler;
 
 /** The auctions that are open, each with its leading bid. Kept in memory, and a little behind the events. */
@@ -26,6 +27,11 @@ public class OpenAuctions {
 
     public Optional<OpenAuction> find(UUID auction) {
         return Optional.ofNullable(auctions.get(auction));
+    }
+
+    /** The auctions that are over at a time, and still have to be closed. */
+    public Stream<OpenAuction> overBy(Instant time) {
+        return auctions.values().stream().filter(auction -> !time.isBefore(auction.closesAt()));
     }
 
     @EventHandler

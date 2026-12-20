@@ -10,15 +10,15 @@ import org.axonframework.eventsourcing.annotation.reflection.EntityCreator;
 import org.axonframework.eventsourcing.annotation.reflection.InjectEntityId;
 import org.axonframework.messaging.eventstreaming.EventCriteria;
 
-/** What registering an item is decided on: whether its owner is a participant. */
+/** What registering an item or depositing money is decided on: whether the participant is known. */
 @EventSourcedEntity
-public class OwnerState {
+public class ParticipantState {
 
-    final Participant owner;
+    final Participant participant;
 
     @EntityCreator
-    public OwnerState(@InjectEntityId UUID participant) {
-        owner = new Participant(participant);
+    public ParticipantState(@InjectEntityId UUID participant) {
+        this.participant = new Participant(participant);
     }
 
     @EventCriteriaBuilder
@@ -28,6 +28,6 @@ public class OwnerState {
 
     @EventSourcingHandler
     void on(ParticipantRegistered event) {
-        owner.apply(event);
+        participant.apply(event);
     }
 }

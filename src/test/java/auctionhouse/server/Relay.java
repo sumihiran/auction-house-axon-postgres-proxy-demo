@@ -9,12 +9,12 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /** Passes connections on to a server until they are cut. */
-final class Relay implements AutoCloseable {
+public final class Relay implements AutoCloseable {
 
     private final ServerSocket listener;
     private final List<Socket> sockets = new CopyOnWriteArrayList<>();
 
-    Relay(String target) throws IOException {
+    public Relay(String target) throws IOException {
         listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
         int colon = target.lastIndexOf(':');
         String host = target.substring(0, colon);
@@ -34,7 +34,7 @@ final class Relay implements AutoCloseable {
         });
     }
 
-    String address() {
+    public String address() {
         return "localhost:" + listener.getLocalPort();
     }
 
@@ -52,7 +52,7 @@ final class Relay implements AutoCloseable {
     }
 
     /** Ends every connection, and accepts no more. */
-    void cut() {
+    public void cut() {
         try {
             listener.close();
             for (Socket socket : sockets) {
