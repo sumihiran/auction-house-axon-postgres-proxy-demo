@@ -37,12 +37,28 @@ With the proxy running on PostgreSQL and nothing stored yet:
 
 ```bash
 ./mvnw package -DskipTests
-java -jar target/auction-house.jar localhost:8124 500 60
+java -jar target/auction-house.jar localhost:8124 500 60 30 timings.json
 ```
 
-This stores about a million events of earlier auctions, then sends 500 commands a second for 60
-seconds. It prints how the commands ended and whether the store is right. Every run needs an empty
-store, so begin again with `docker compose down --volumes`.
+This stores about a million events of earlier auctions, then sends 500 commands a second: 30
+seconds of warm-up, then 60 measured. It prints how the commands ended and whether the store is
+right. Every run needs an empty store, so begin again with `docker compose down --volumes`.
+
+The measured part is timed in milliseconds, printed and written to `timings.json`:
+
+| Name | From | To |
+| --- | --- | --- |
+| `read` | A command's read request | Its last event |
+| `read, first event` | A command's read request | Its first event, or the empty answer |
+| `append` | Commit | Confirmation |
+| `append, conflict` | Commit | Refusal for a conflict |
+| `delivery` | An event's creation in a command | Its arrival at a projection |
+| `attempt <command>` | Dispatch of one attempt | Its result |
+| `response <command>` | When it was due | Its outcome, retries included |
+
+The time to the last event includes applying the events to the model while the rest arrive. Retries
+after a conflict are attempts of their own. `events read` and `events appended` count the events
+per read and per append.
 
 The traffic is invented, and the same for every server. `Profile` holds the figures: 20,000
 participants, of whom a tenth make half the bids, and 1,000 auctions open at any time.

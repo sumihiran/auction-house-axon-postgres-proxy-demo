@@ -39,7 +39,7 @@ class TrafficTest {
             try (var house = new AuctionHouse(TestServer.address(), clock)) {
                 Traffic.Result result;
                 try (var _ = new AuctionCloser(house, clock)) {
-                    result = Traffic.run(house, new Plan(profile, population, clock.instant().plusSeconds(1)), length, clock);
+                    result = Traffic.run(house, new Plan(profile, population, clock.instant().plusSeconds(1)), Duration.ZERO, length, clock);
                 }
                 long sent = result.commands().values().stream()
                         .flatMap(outcomes -> outcomes.values().stream()).mapToLong(Long::longValue).sum();
@@ -51,6 +51,30 @@ class TrafficTest {
                 var checker = new Checker(eventsBefore);
                 assertTrue(log.read(checker::read) > eventsBefore + 300);
                 assertEquals(List.of(), checker.problems(house.record()));
+            }
+        }
+    }
+
+    @Test
+    void counts_and_times_only_the_commands_due_after_the_warm_up() {
+        var profile = new Profile(started, 100, 400, 50, 5, 20, Duration.ofSeconds(2), 200, 200_000);
+        try (var log = new EventLog(TestServer.address())) {
+            var history = new ArrayList<DomainEvent>();
+            var population = History.write(profile, history::add);
+            log.append(history);
+
+            try (var house = new AuctionHouse(TestServer.address(), clock)) {
+                var plan = new Plan(profile, population, clock.instant().plusSeconds(1));
+                var result = Traffic.run(house, plan, Duration.ofSeconds(1), Duration.ofSeconds(1), clock);
+
+                long sent = result.commands().values().stream()
+                        .flatMap(outcomes -> outcomes.values().stream()).mapToLong(Long::longValue).sum();
+                // 200 a second, of which 10 are the application's own settlements; no auctions opened at the start.
+                assertEquals(190, sent, 5, result::toString);
+                long timed = house.timings().times().entrySet().stream()
+                        .filter(entry -> entry.getKey().startsWith("response "))
+                        .mapToLong(entry -> entry.getValue().count()).sum();
+                assertEquals(sent, timed);
             }
         }
     }
@@ -70,7 +94,7 @@ class TrafficTest {
 
             try (var house = new AuctionHouse(TestServer.address(), slow)) {
                 var plan = new Plan(profile, population, clock.instant().plusSeconds(2));
-                var result = Traffic.run(house, plan, Duration.ofSeconds(1), clock);
+                var result = Traffic.run(house, plan, Duration.ZERO, Duration.ofSeconds(1), clock);
 
                 assertTrue(result.latest().compareTo(Duration.ofMillis(300)) < 0, result::toString);
                 assertEquals(Map.of(), result.failures());
@@ -85,7 +109,7 @@ class TrafficTest {
         var house = new AuctionHouse(TestServer.address(), clock);
         house.close();
 
-        var result = Traffic.run(house, new Plan(profile, population, clock.instant()), Duration.ofMillis(100), clock);
+        var result = Traffic.run(house, new Plan(profile, population, clock.instant()), Duration.ZERO, Duration.ofMillis(100), clock);
 
         long failed = result.commands().values().stream()
                 .mapToLong(outcomes -> outcomes.getOrDefault("failed", 0L)).sum();

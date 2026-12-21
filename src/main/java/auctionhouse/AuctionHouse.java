@@ -9,6 +9,8 @@ import auctionhouse.commands.ItemState;
 import auctionhouse.commands.ParticipantState;
 import auctionhouse.commands.RetryAfterConflict;
 import auctionhouse.commands.SettlementState;
+import auctionhouse.measure.TimedCommandBus;
+import auctionhouse.measure.Timings;
 import auctionhouse.projections.Balances;
 import auctionhouse.projections.OpenAuctions;
 import auctionhouse.rules.Command;
@@ -16,6 +18,7 @@ import auctionhouse.rules.Command.ChangeEmail;
 import auctionhouse.rules.Command.PlaceBid;
 import auctionhouse.rules.Decision;
 import auctionhouse.server.ServerConnection;
+import java.time.Duration;
 import java.time.InstantSource;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -46,6 +49,7 @@ public final class AuctionHouse implements AutoCloseable {
     private final RetryAfterConflict retries = new RetryAfterConflict();
     private final ScheduledExecutorService retryThreads = Executors.newScheduledThreadPool(
             Runtime.getRuntime().availableProcessors(), Thread.ofPlatform().name("retry-", 0).daemon().factory());
+    private final Timings timings;
     private final AxonConfiguration configuration;
     private final CommandGateway commands;
 
@@ -56,8 +60,23 @@ public final class AuctionHouse implements AutoCloseable {
      * @param clock   tells when an auction is over
      */
     public AuctionHouse(String address, InstantSource clock) {
+        this(address, clock, new Timings(), Duration.ZERO);
+    }
+
+    /**
+     * Connects to a server, timing what it does.
+     *
+     * @param timings     where reads, appends, and attempts at commands are timed
+     * @param appendDelay a wait before every append, to check the timings; zero in a real run
+     */
+    public AuctionHouse(String address, InstantSource clock, Timings timings, Duration appendDelay) {
+        this.timings = timings;
         configuration = EventSourcingConfigurer.create()
-                .componentRegistry(registry -> ServerConnection.register(registry, address))
+                .componentRegistry(registry -> ServerConnection.register(registry, address, timings, appendDelay))
+                // Decorators of a lower order wrap the bus first, so this one times every attempt and
+                // the retrying one goes around it.
+                .componentRegistry(registry -> registry.registerDecorator(CommandBus.class, -1,
+                        (config, name, bus) -> new TimedCommandBus(bus, timings)))
                 // Around everything else, so that each attempt is a command of its own.
                 .componentRegistry(registry -> registry.registerDecorator(CommandBus.class, 0,
                         (config, name, bus) -> new RetryingCommandBus(bus, new AsyncRetryScheduler(retries, retryThreads))))
@@ -102,6 +121,11 @@ public final class AuctionHouse implements AutoCloseable {
     /** How many attempts at a command were in vain so far, because of a conflict. */
     public long conflicts() {
         return retries.conflicts();
+    }
+
+    /** Where what the server does is timed. */
+    public Timings timings() {
+        return timings;
     }
 
     /** How all commands ended so far. */

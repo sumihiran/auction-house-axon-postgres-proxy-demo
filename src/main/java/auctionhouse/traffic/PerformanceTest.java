@@ -4,13 +4,18 @@ import auctionhouse.AuctionCloser;
 import auctionhouse.AuctionHouse;
 import auctionhouse.checker.Checker;
 import auctionhouse.checker.Problem;
+import auctionhouse.measure.Timings;
 import auctionhouse.rules.DomainEvent;
 import auctionhouse.server.EventLog;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.InstantSource;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Supplier;
+import tools.jackson.databind.json.JsonMapper;
 
 /** Fills an empty server, sends it the traffic of a run, and checks the whole store afterwards. */
 public final class PerformanceTest {
@@ -25,20 +30,23 @@ public final class PerformanceTest {
     /**
      * Runs the test, and ends with status 1 if the store isn't right or a command failed.
      *
-     * @param args the server's host name and gRPC port, commands per second (500), and seconds (600)
+     * @param args the server's host name and gRPC port, commands per second (500), seconds measured
+     *     (600), seconds of warm-up before them (0), and a file for the timings in JSON (none)
      */
     public static void main(String[] args) {
-        if (args.length == 0 || args.length > 3) {
-            System.err.println("usage: <host:port> [commands per second] [seconds]");
+        if (args.length == 0 || args.length > 5) {
+            System.err.println("usage: <host:port> [commands per second] [seconds] [seconds of warm-up] [timings.json]");
             System.exit(2);
         }
         var profile = Profile.standard(args.length > 1 ? Integer.parseInt(args[1]) : 500);
         var length = Duration.ofSeconds(args.length > 2 ? Integer.parseInt(args[2]) : 600);
-        boolean right = run(args[0], profile, length);
+        var warmUp = Duration.ofSeconds(args.length > 3 ? Integer.parseInt(args[3]) : 0);
+        var timingsFile = args.length > 4 ? Path.of(args[4]) : null;
+        boolean right = run(args[0], profile, warmUp, length, timingsFile);
         System.exit(right ? 0 : 1);
     }
 
-    private static boolean run(String address, Profile profile, Duration length) {
+    private static boolean run(String address, Profile profile, Duration warmUp, Duration length, Path timingsFile) {
         var clock = InstantSource.system();
         try (var log = new EventLog(address)) {
             var history = new ArrayList<DomainEvent>();
@@ -57,7 +65,8 @@ public final class PerformanceTest {
                 return null;
             });
 
-            try (var house = new AuctionHouse(address, clock)) {
+            var timings = new Timings();
+            try (var house = new AuctionHouse(address, clock, timings, Duration.ZERO)) {
                 var behind = timed("projections caught up", () -> problemsOfProjections(checkerOfHistory, house));
                 if (!behind.isEmpty()) {
                     return report(behind);
@@ -65,8 +74,9 @@ public final class PerformanceTest {
                 Traffic.Result result;
                 try (var _ = new AuctionCloser(house, clock)) {
                     var plan = new Plan(profile, population, clock.instant().plus(PREPARATION));
-                    result = timed("sent the traffic", () -> Traffic.run(house, plan, length, clock));
+                    result = timed("sent the traffic", () -> Traffic.run(house, plan, warmUp, length, clock));
                 }
+                report(timings, profile, warmUp, length, timingsFile);
                 result.commands().forEach((kind, outcomes) -> System.out.printf("  %-20s %s%n", kind, outcomes));
                 result.failures().forEach((cause, count) -> System.out.printf("  %d failed: %s%n", count, cause));
                 System.out.printf("  %d conflicts, sent at most %d ms late%n", house.conflicts(), result.latest().toMillis());
@@ -94,6 +104,26 @@ public final class PerformanceTest {
                 throw new IllegalStateException(e);
             }
         }
+    }
+
+    /** Prints the timings of the measured part, and writes them to a file if one is given. */
+    private static void report(Timings timings, Profile profile, Duration warmUp, Duration length, Path file) {
+        System.out.println("timings in ms, after a warm-up of " + warmUp.toSeconds() + " s:");
+        System.out.printf("  %-34s %9s %8s %8s %8s %8s %8s%n", "", "count", "p50", "p90", "p99", "p99.9", "max");
+        timings.times().forEach((name, s) -> System.out.printf("  %-34s %9d %8.2f %8.2f %8.2f %8.2f %8.1f%n",
+                name, s.count(), s.p50(), s.p90(), s.p99(), s.p999(), s.max()));
+        timings.counts().forEach((name, s) -> System.out.printf("  %-34s %9d %8.0f %8.0f %8.0f %8.0f %8.0f%n",
+                name, s.count(), s.p50(), s.p90(), s.p99(), s.p999(), s.max()));
+        if (file == null) {
+            return;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("commandsPerSecond", profile.commandsPerSecond());
+        out.put("warmUpSeconds", warmUp.toSeconds());
+        out.put("measuredSeconds", length.toSeconds());
+        out.put("timesMs", timings.times());
+        out.put("counts", timings.counts());
+        JsonMapper.builder().build().writerWithDefaultPrettyPrinter().writeValue(file.toFile(), out);
     }
 
     private static boolean report(List<Problem> problems) {

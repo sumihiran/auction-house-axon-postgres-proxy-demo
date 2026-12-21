@@ -43,34 +43,50 @@ final class Traffic {
      */
     record Result(Map<String, Map<String, Long>> commands, Map<String, Long> failures, Duration latest) {}
 
-    /** Follows a plan for some time, and waits until every command has ended. */
-    static Result run(AuctionHouse house, Plan plan, Duration length, InstantSource clock) {
-        return new Traffic(house).run(plan, length, clock);
+    /**
+     * Follows a plan for some time, and waits until every command has ended. What the server does is
+     * timed from the end of the warm-up on, and commands that were due before it are not counted.
+     */
+    static Result run(AuctionHouse house, Plan plan, Duration warmUp, Duration length, InstantSource clock) {
+        return new Traffic(house).run(plan, warmUp, warmUp.plus(length), clock);
     }
 
-    private Result run(Plan plan, Duration length, InstantSource clock) {
+    private Result run(Plan plan, Duration warmUp, Duration end, InstantSource clock) {
         long start = System.nanoTime() + Duration.between(clock.instant(), plan.start()).toNanos();
-        openAuctions(plan);
+        boolean measuring = warmUp.isZero();
+        if (measuring) {
+            house.timings().start();
+        }
+        openAuctions(plan, measuring);
         long latest = 0;
         try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
-            for (Step step = plan.next(); step.due().compareTo(length) < 0; step = plan.next()) {
+            for (Step step = plan.next(); step.due().compareTo(end) < 0; step = plan.next()) {
                 long due = start + step.due().toNanos();
                 waitUntil(due);
+                if (!measuring && step.due().compareTo(warmUp) >= 0) {
+                    measuring = true;
+                    house.timings().start();
+                    outcomes.clear();
+                    failures.clear();
+                    latest = 0;
+                }
                 latest = Math.max(latest, System.nanoTime() - due);
                 Step now = step;
-                threads.execute(() -> send(commandOf(now)));
+                boolean counted = measuring;
+                threads.execute(() -> send(commandOf(now), due, counted));
             }
         }
+        house.timings().stop();
         return new Result(outcomes, failures, Duration.ofNanos(latest));
     }
 
-    private void openAuctions(Plan plan) {
+    private void openAuctions(Plan plan, boolean counted) {
         var together = new Semaphore(OPENED_TOGETHER);
         try (ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor()) {
             for (Command auction : plan.openAtStart()) {
                 together.acquireUninterruptibly();
                 threads.execute(() -> {
-                    send(auction);
+                    send(auction, System.nanoTime(), counted);
                     together.release();
                 });
             }
@@ -88,7 +104,13 @@ final class Traffic {
         };
     }
 
-    private void send(Command command) {
+    /**
+     * Sends a command and keeps how it ended.
+     *
+     * @param due     when it was due, which its response time is counted from
+     * @param counted whether it was due after the warm-up
+     */
+    private void send(Command command, long due, boolean counted) {
         String outcome;
         try {
             outcome = switch (house.send(command).orTimeout(1, TimeUnit.MINUTES).join()) {
@@ -97,14 +119,19 @@ final class Traffic {
             };
         } catch (CompletionException e) {
             outcome = e.getCause() instanceof AppendEventsTransactionRejectedException ? "given up" : "failed";
-            if (outcome.equals("failed")) {
+            if (outcome.equals("failed") && counted) {
                 synchronized (outcomes) {
                     failures.merge(rootOf(e).toString(), 1L, Long::sum);
                 }
             }
         }
+        String kind = command.getClass().getSimpleName();
+        house.timings().time("response " + kind, System.nanoTime() - due);
+        if (!counted) {
+            return;
+        }
         synchronized (outcomes) {
-            outcomes.computeIfAbsent(command.getClass().getSimpleName(), kind -> new TreeMap<>()).merge(outcome, 1L, Long::sum);
+            outcomes.computeIfAbsent(kind, _ -> new TreeMap<>()).merge(outcome, 1L, Long::sum);
         }
     }
 
