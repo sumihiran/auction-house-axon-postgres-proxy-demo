@@ -1,12 +1,10 @@
 # Auction House Axon Postgres Proxy Demo
 
 A realistic workload for [Axon Postgres Proxy](https://github.com/sumihiran/axon-postgres-proxy):
-an event-sourced auction application on Java 25 and Axon Framework 5, the traffic to put it under
-load, and the stack to run and watch it.
+an event-sourced auction application.
 
 Participants deposit money, put items up for auction, and bid on them. A bid is decided on its
 auction and its bidder's money together, and is stored only if neither has changed in the meantime.
-That takes one DCB query, with no locks and no sagas.
 
 Two services make it up:
 
@@ -14,10 +12,6 @@ Two services make it up:
 | --- | --- |
 | `auction-house` | Decides commands, keeps the projections, and settles auctions, on Axon Framework |
 | `load-generator` | Fills the store, sends commands over HTTP, and checks the whole store afterwards |
-
-The load generator sends commands at a fixed rate, times what the proxy does, and then checks the
-whole store: no money was spent twice, and no event was lost. A run that fails the check has no
-valid figures.
 
 ## Run it
 
@@ -134,15 +128,6 @@ curl -X POST --retry 10 --retry-all-errors http://localhost:9024/v1/context/init
 ./mvnw test -Dauctionhouse.server=localhost:8124
 ```
 
-## Layout
-
-| Path | What it holds |
-| --- | --- |
-| `compose.yaml` | PostgreSQL, the proxy, both services, Prometheus, Grafana |
-| `monitoring` | Prometheus configuration and the Grafana dashboard |
-| `auction-house` | The auction house |
-| `load-generator` | Its traffic and checks |
-
 ## Code
 
 `auction-house`:
@@ -167,15 +152,6 @@ curl -X POST --retry 10 --retry-all-errors http://localhost:9024/v1/context/init
 
 Start with `BiddingState`, which shows what a bid is decided on. `AuctionNightTest` runs both
 services at once.
-
-## Axon libraries
-
-Axon Framework stays at 5.0.5 and the Axon Server connector at 2026.1.0, the last versions that are
-both under Apache 2.0 and able to reach the server. The build fails if a commercial AxonIQ library
-gets in.
-
-`ConflictAwareStorageEngine` corrects one thing in the framework: 5.0.5 reports every failed commit
-as a conflict, a lost connection included.
 
 ## Acknowledgements
 
