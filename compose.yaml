@@ -1,5 +1,32 @@
-# The proxy on PostgreSQL, for running the application against it. Keeps its events until
-# `docker compose down --volumes`.
+# The auction house on Axon Postgres Proxy, and the load generator that puts it to work.
+#
+#   ./mvnw package -DskipTests                   builds both services, for the next commands
+#   docker compose up --build -d --wait          the auction house, the proxy and its database
+#   docker compose up --build load-generator     on an empty store: fills it, starts the auction
+#                                                house, and runs the load, with results in results/
+#   docker compose up -d --wait grafana          the proxy with Prometheus and Grafana
+#   docker compose --profile '*' down --volumes  removes everything, the events included
+#
+# It needs Docker Compose 5.3 or later, for the init container of the auction house. `docker compose
+# run` skips init containers, so start the services with `up`.
+#
+# What it takes from the environment:
+#
+#   STAGES               commands a second and seconds of each stage, 500:60 by default; for a burst
+#                        100:60,1000:30,100:60
+#   WARM_UP_SECONDS      before the first stage and at its rate, 30 by default
+#   PROXY_IMAGE          default: ghcr.io/sumihiran/axon-postgres-proxy:0.1.0-alpha.2
+#   APPEND_DURABILITY    flushed (default) or deferred: confirm an append after or before its
+#                        commit is on disk
+#   AUCTION_HOUSE_JAVA   Java options of the auction house, by default a fixed heap of 3 GB, and ZGC
+#   LOAD_GENERATOR_JAVA  Java options of the load generator, by default a fixed heap of 2 GB, and ZGC
+#
+# Every container has a memory limit, 12 GB in all, so that a run can't take the memory of what else
+# Docker runs.
+
+# Prometheus finds the containers' CPU and memory by this name.
+name: auction-house-demo
+
 services:
   postgres:
     image: postgres:18.7
@@ -17,18 +44,140 @@ services:
       interval: 1s
       timeout: 3s
       retries: 30
+    mem_limit: 3g
 
   proxy:
-    image: ghcr.io/sumihiran/axon-postgres-proxy:0.1.0-alpha.1
+    image: ${PROXY_IMAGE:-ghcr.io/sumihiran/axon-postgres-proxy:0.1.0-alpha.2}
     depends_on:
       postgres:
         condition: service_healthy
     restart: on-failure
     environment:
       AXON_POSTGRES_PROXY_DATABASE_URL: postgres://axon:axon@postgres:5432/events
+      AXON_POSTGRES_PROXY_APPEND_DURABILITY: ${APPEND_DURABILITY:-flushed}
     ports:
       - "127.0.0.1:8124:8124"
       - "127.0.0.1:9024:9024"
+    mem_limit: 1g
+
+  auction-house:
+    build:
+      context: .
+      dockerfile: auction-house/Dockerfile
+    depends_on:
+      proxy:
+        condition: service_started
+      # Only when there is a load: the auction house would settle the old auctions while they are
+      # being stored.
+      history:
+        condition: service_completed_successfully
+        required: false
+    # Creates the context `default`, which a new store doesn't have. The proxy's image holds no shell
+    # for a health check, so this also waits until the proxy answers.
+    pre_start: &create-context
+      - image: curlimages/curl:8.17.0
+        command: >-
+          curl --silent --show-error --fail --request POST --retry 60 --retry-delay 1
+          --retry-all-errors http://proxy:9024/v1/context/init
+    environment:
+      JAVA_TOOL_OPTIONS: ${AUCTION_HOUSE_JAVA:--Xms3g -Xmx3g -XX:+UseZGC}
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--silent", "--fail", "http://localhost:8080/health"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+    mem_limit: 4g
+
+  # Fills the empty store with earlier auctions.
+  history:
+    image: auction-house-demo-load-generator
+    build: &load-generator
+      context: .
+      dockerfile: load-generator/Dockerfile
+    profiles: [load]
+    depends_on:
+      proxy:
+        condition: service_started
+    pre_start: *create-context
+    command: ["fill", "proxy:8124"]
+    environment: &load-generator-java
+      JAVA_TOOL_OPTIONS: ${LOAD_GENERATOR_JAVA:--Xms2g -Xmx2g -XX:+UseZGC}
+    mem_limit: 3g
+
+  load-generator:
+    image: auction-house-demo-load-generator
+    build: *load-generator
+    profiles: [load]
+    depends_on:
+      history:
+        condition: service_completed_successfully
+      auction-house:
+        condition: service_healthy
+    command:
+      - run
+      - proxy:8124
+      - http://auction-house:8080
+      - ${STAGES:-500:60}
+      - ${WARM_UP_SECONDS:-30}
+      - /results/results.json
+    environment: *load-generator-java
+    volumes:
+      - ./results:/results
+    mem_limit: 3g
+
+  postgres-exporter:
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.16.0
+    profiles: [monitoring]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATA_SOURCE_NAME: postgresql://axon:axon@postgres:5432/events?sslmode=disable
+    mem_limit: 128m
+
+  # Reads the CPU and memory of every container from Docker, which takes access to its socket. That
+  # is as good as root on this machine, so leave monitoring off where it matters.
+  container-stats:
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    profiles: [monitoring]
+    user: "0:0"
+    # It can miss a container that starts at the same moment.
+    depends_on: [proxy, postgres-exporter]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./monitoring/container-stats.yaml:/etc/otelcol-contrib/config.yaml:ro
+    mem_limit: 192m
+
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    profiles: [monitoring]
+    depends_on: [container-stats, postgres-exporter]
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - metrics:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    mem_limit: 512m
+
+  # Open to anyone on this machine, with no login.
+  grafana:
+    image: grafana/grafana:11.4.0
+    profiles: [monitoring]
+    depends_on: [prometheus]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/proxy.json
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+    mem_limit: 384m
 
 volumes:
   events:
+  metrics:

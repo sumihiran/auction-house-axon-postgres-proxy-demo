@@ -1,0 +1,29 @@
+# CPU and memory of the containers, from Docker to Prometheus.
+receivers:
+  docker_stats:
+    endpoint: unix:///var/run/docker.sock
+    collection_interval: 1s
+    metrics:
+      container.cpu.usage.total: { enabled: true }
+      container.memory.usage.total: { enabled: true }
+
+processors:
+  filter:
+    metric_conditions:
+      - metric.name != "container.cpu.usage.total" and metric.name != "container.memory.usage.total"
+  transform:
+    metric_statements:
+      - set(datapoint.attributes["container"], resource.attributes["container.name"])
+
+exporters:
+  prometheus:
+    endpoint: "0.0.0.0:9464"
+    # Otherwise a container that has ended keeps its last figures for five minutes.
+    metric_expiration: 10s
+
+service:
+  pipelines:
+    metrics:
+      receivers: [docker_stats]
+      processors: [filter, transform]
+      exporters: [prometheus]

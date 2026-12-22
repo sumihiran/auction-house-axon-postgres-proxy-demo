@@ -1,0 +1,7 @@
+*
+!LICENSE
+!NOTICE
+!auction-house/target/lib
+!auction-house/target/auction-house.jar
+!load-generator/target/lib
+!load-generator/target/load-generator.jar
