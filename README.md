@@ -115,20 +115,24 @@ time.
 
 ## Performance
 
-Axon Postgres Proxy `0.1.0-alpha.2` at 300 commands a second, with 4 vCPUs and 4 GB shared by the
-proxy and PostgreSQL. The store starts with 1,080,000 events, and a read returns 82 at the median.
-Deferred confirms an append before its commit is on disk; flushed, the default, after.
+How long Axon Postgres Proxy `0.1.0-alpha.2` takes, in milliseconds: the median, and in brackets the
+p99, which 99 of 100 stay under.
 
-| | Deferred, median | p99 | Flushed, median | p99 |
-| --- | ---: | ---: | ---: | ---: |
-| Append | 0.64 ms | 2.06 ms | 0.82 ms | 2.73 ms |
-| Read, first event | 1.63 ms | 4.10 ms | 1.59 ms | 3.99 ms |
-| Read, last event | 2.96 ms | 13.92 ms | 2.94 ms | 13.82 ms |
-| Delivery to a projection | 1.37 ms | 2.87 ms | 1.55 ms | 3.50 ms |
-| Bid, without HTTP | 8.55 ms | 15.68 ms | 8.81 ms | 15.98 ms |
+| Commands a second | 200 | 300 | 500 |
+| --- | ---: | ---: | ---: |
+| Append an event | 0.8 (2.2) | 0.8 (2.7) | 1.1 (5.9) |
+| Append an event, deferred | 0.6 (1.6) | 0.6 (2.1) | 0.7 (4.0) |
+| Read a history, to its first event | 1.3 (3.3) | 1.6 (4.0) | 2.6 (6.4) |
+| Read a history, to its last event | 2.3 (11.2) | 2.9 (13.8) | 4.3 (16.4) |
+| Deliver an event to a projection | 1.5 (3.0) | 1.6 (3.5) | 1.8 (6.7) |
+| Handle a whole bid | 8.1 (12.8) | 8.8 (16.0) | 9.6 (23.3) |
 
-Median of 3 runs of 10 minutes each, at commit `e586e7e`, when the load generator was still part of
-the auction house.
+- **Server:** 4 vCPUs and 4 GB, shared by the proxy and PostgreSQL.
+- **Durability:** an append is confirmed once its commit is on disk, the default. Deferred confirms
+  it before that. Reads take the same time either way.
+- **Bid:** its read, the decision and the append, retries included, without HTTP.
+- **Store:** 1,080,000 events at the start. A read returns 68, 82 and 92 events at the median.
+- **Runs:** median of 3 runs of 10 minutes at 200 and 300, one run of 2 minutes at 500.
 
 ## Test
 
