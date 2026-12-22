@@ -113,6 +113,23 @@ The traffic is invented, and a fixed seed makes every run follow the same plan. 
 figures: 20,000 participants, of whom a tenth make half the bids, and 1,000 auctions open at any
 time.
 
+## Performance
+
+Axon Postgres Proxy `0.1.0-alpha.2` at 300 commands a second, with 4 vCPUs and 4 GB shared by the
+proxy and PostgreSQL. The store starts with 1,080,000 events, and a read returns 82 at the median.
+Deferred confirms an append before its commit is on disk; flushed, the default, after.
+
+| | Deferred, median | p99 | Flushed, median | p99 |
+| --- | ---: | ---: | ---: | ---: |
+| Append | 0.64 ms | 2.06 ms | 0.82 ms | 2.73 ms |
+| Read, first event | 1.63 ms | 4.10 ms | 1.59 ms | 3.99 ms |
+| Read, last event | 2.96 ms | 13.92 ms | 2.94 ms | 13.82 ms |
+| Delivery to a projection | 1.37 ms | 2.87 ms | 1.55 ms | 3.50 ms |
+| Bid, without HTTP | 8.55 ms | 15.68 ms | 8.81 ms | 15.98 ms |
+
+Median of 3 runs of 10 minutes each, at commit `e586e7e`, when the load generator was still part of
+the auction house.
+
 ## Test
 
 ```bash
